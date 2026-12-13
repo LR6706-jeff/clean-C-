@@ -43,17 +43,17 @@ description: 排查 Windows C 盘空间占用并清理已确认的缓存、升�
 | 飞书、微信、QQ、腾讯会议等 | 应用内存储管理、已确认的媒体缓存；即使聊天目录已迁至非 C 盘，也排查 `AppData\Roaming\Tencent` 下的 `WXWork\upgrade`、`WXWork\patch`、`xwechat\log` 等纯升级包与日志 | 整删聊天目录、数据库、附件、未同步数据，或 `xwechat\radium` / `xplugin` 运行组件 |
 | 剪映 `JianyingPro\User Data` | 已确认可重下的 `Download` 素材、`Cache` | 把项目、草稿或用户素材当成缓存 |
 | WPS `kingsoft` | `office6\cache`、核实用途后的插件下载缓存 | 宣称 `wps\addons` 全部“绝对安全”并整删；可能有在用插件 |
-| Code、Trae、CodeBuddy 等 | `Cache`、`Code Cache`、`CachedData`、`CachedExtensionVSIXs`、`GPUCache`、日志 | 整删配置、扩展、工作区状态或备份；SDK/浏览器运行时可能是当前依赖 |
+| Code、Trae、CodeBuddy、Antigravity 等 | `Cache`、`Code Cache`、`CachedData`、`CachedExtensionVSIXs`、`Crashpad`、`logs`、下载中断的 `.part` 文件；按**目录内最新文件修改时间**对比**当前运行进程路径**，排查停更数月的老版本扩展/历史迁移目录（如老版 `.antigravity\extensions`、已弃用 IDE 残留）及可重下的 `ms-playwright` / `npm-cache` / `pip` / `uv` | 整删当前在用版本的配置、扩展、活跃工作区/对话目录或运行本体 |
 | 应用 updater、安装包与多版本残留 | 核实应用已更新且没有安装任务后，清理过期下载（如 `AppData\Local\*-updater\installer.exe`）、`AppData\Local\Programs\<App>` 中确认未在运行的旧版本号目录（如浏览器双版本）、以及 `AppData\Local\uv` 等可再生包缓存 | 删除正在应用的更新、当前运行的版本目录，或用户仍需保留的安装包 |
 | Notion 等离线应用 | 应用内清理、已同步的可再生缓存 | 默认整删数据目录；可能丢失未同步编辑和登录状态 |
-| 不再使用的软件 | 确认归属，运行官方卸载程序，再核对专属残留 | 仅因名字像广告软件就强杀和整删 |
+| 不再使用的软件 | 确认归属，运行官方卸载程序，再核对专属残留；若注册表已无卸载项但目录仍在（如已卸载浏览器的 `User Data` 与独立 `Updater`），先执行目录内官方 `uninstall.cmd` 再清残留目录 | 仅因名字像广告软件就强杀和整删 |
 
 同名不代表同一产品。例如 `.gemini` 可能存放 Antigravity、CLI、浏览器配置和任务产物，并不等同于 Gemini 桌面应用的安装目录。卸载一个应用不授权删除所有同名目录。
 
 ## 执行及防止误删
 
 - 依据已有会话授权处理明确的清理项；新增个人数据删除、卸载其他应用等范围需先说明具体对象。不要反复索要已给出的同一授权。
-- 递归删除前验证解析后的绝对路径就是已确认目标，检查重解析点；不要跟随链接越界。使用同一 PowerShell 会话和 `-LiteralPath`，不要把枚举结果拼接成另一种 shell 的删除命令。
+- 递归删除前验证解析后的绝对路径就是已确认目标，检查重解析点；不要跟随链接越界。使用同一 PowerShell 会话和 `-LiteralPath`，不要把枚举结果拼接成另一种 shell 的删除命令。若 PowerShell 5.1 因 `MAX_PATH`（260 字符限制）报 `Could not find a part of the path`，在已确认非重解析点且获授权的前提下，改用 `cmd /c rd /s /q "\\?\<绝对路径>"` 完成清理。
 - 在用文件先正常关闭对应应用；只在必要且不损失未保存工作时终止其进程。删除失败要记录剩余项，不因命令输出了“完成”就算成功。
 - 清理任务不应重置或扩大 `AppData`、用户目录、系统目录的 ACL，也不应删除运行库。若出现闪退，另行依据日志诊断；不能仅凭时间先后认定清理造成故障。
 - 诊断文件和临时备份优先放在工作区所在非 C 盘；完成后清理本次生成的大型临时转储，保留必要的精简报告。
