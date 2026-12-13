@@ -1,81 +1,94 @@
-# Get-DiskHogs.ps1
-# Step 1: Scan for top disk consumers and deep hidden cache hogs
-# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File Get-DiskHogs.ps1
-# IMPORTANT: Script must stay English-only to avoid PowerShell encoding parse errors on Chinese Windows.
-
-$user = $env:USERPROFILE
-$local = $env:LOCALAPPDATA
-$app = $env:APPDATA
-
-Write-Host "=============================================" -ForegroundColor Cyan
-Write-Host " Scanning C: for Deep Disk Hogs" -ForegroundColor Cyan
-Write-Host "=============================================" -ForegroundColor Cyan
-Write-Host ""
-
-# Helper function to get directory size safely
-function Get-FolderSizeSafe($path) {
-    if (Test-Path $path) {
-        $s = (Get-ChildItem -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue |
-              Measure-Object Length -Sum -ErrorAction SilentlyContinue).Sum
-        if ($s) { return $s }
-    }
-    return 0
-}
-
-# --- 1. Targeted Probing for Known High-Value Hogs ---
-Write-Host "[1] Checking Known High-Impact Deep Targets..." -ForegroundColor White
-
-$specialTargets = @(
-    @{ Name = "Edge Service Worker Cache"; Path = "$local\Microsoft\Edge\User Data\Default\Service Worker\CacheStorage" },
-    @{ Name = "Windows Update Download Cache"; Path = "C:\Windows\SoftwareDistribution\Download" },
-    @{ Name = "WeChat DevTools Build Cache"; Path = "$local\微信开发者工具\User Data" },
-    @{ Name = "WXWork (Enterprise WeChat) Caches"; Path = "$app\Tencent\WXWork" },
-    @{ Name = "VS Code Dumps & WebStorage"; Path = "$app\Code\WebStorage" },
-    @{ Name = "VS Code Crash Dumps (Crashpad)"; Path = "$app\Code\Crashpad" },
-    @{ Name = "Antigravity IDE Old Backups"; Path = "$user\.gemini\antigravity-backup" },
-    @{ Name = "Antigravity IDE Brain Logs"; Path = "$user\.gemini\antigravity-ide\brain" },
-    @{ Name = "Tencent xwechat Logs"; Path = "$app\Tencent\xwechat\log" },
-    @{ Name = "WPS Office Addons & Kernel Cache"; Path = "$app\kingsoft\wps\addons" },
-    @{ Name = "Downloads Folder (User)"; Path = "$user\Downloads" }
+[CmdletBinding()]
+param(
+    [string]$ScanRoot = 'C:\',
+    [string]$OutputPath = (Join-Path (Get-Location) 'disk-space-report.json'),
+    [ValidateRange(0,1048576)][double]$MinFolderMB = 50,
+    [ValidateRange(0,1048576)][double]$LargeFileMB = 256
 )
+$ErrorActionPreference = 'Stop'
+$scanRootItem = Get-Item -LiteralPath $ScanRoot -Force
+if (-not $scanRootItem.PSIsContainer) { throw 'ScanRoot must be a directory.' }
+if (($scanRootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'ScanRoot is a reparse point; scan its intended physical target explicitly.' }
+$scanResolved = $scanRootItem.FullName
+$scanReportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
+$scanReportParent = [IO.Path]::GetDirectoryName($scanReportPath)
+if (-not (Test-Path -LiteralPath $scanReportParent -PathType Container)) { throw 'Output directory must already exist.' }
 
-foreach ($target in $specialTargets) {
-    $size = Get-FolderSizeSafe $target.Path
-    $mb = [math]::Round($size / 1MB, 1)
-    if ($mb -gt 100) {
-        $color = if ($mb -gt 1024) { "Red" } else { "Yellow" }
-        Write-Host ("  -> [{0,-35}] {1,8:N1} MB" -f $target.Name, $mb) -ForegroundColor $color
+if (-not ('CDriveMetadataInventory' -as [type])) {
+Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Collections.Generic;
+public class CDriveFolderStat { public string Path; public long Bytes; public long DirectBytes; }
+public class CDriveFileStat { public string Path; public long Bytes; }
+public class CDriveMetadataInventory {
+    public List<CDriveFolderStat> Folders = new List<CDriveFolderStat>();
+    public List<CDriveFileStat> LargeFiles = new List<CDriveFileStat>();
+    public List<string> ErrorExamples = new List<string>();
+    public long FilesScanned, LinksSkipped, Errors;
+    public long LargeFileThreshold;
+    private void Error(string path, Exception e) {
+        Errors++;
+        if (ErrorExamples.Count < 100) ErrorExamples.Add(path + ": " + e.GetType().Name);
+    }
+    public long Scan(string path) {
+        long total = 0, direct = 0;
+        try {
+            foreach (string file in Directory.GetFiles(path)) {
+                try {
+                    FileInfo info = new FileInfo(file);
+                    if ((info.Attributes & FileAttributes.ReparsePoint) != 0) { LinksSkipped++; continue; }
+                    long size = info.Length;
+                    total += size; direct += size; FilesScanned++;
+                    if (size >= LargeFileThreshold) LargeFiles.Add(new CDriveFileStat { Path=file, Bytes=size });
+                } catch (Exception e) { Error(file,e); }
+            }
+        } catch (Exception e) { Error(path,e); }
+        try {
+            foreach (string child in Directory.GetDirectories(path)) {
+                try {
+                    if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) { LinksSkipped++; continue; }
+                    total += Scan(child);
+                } catch (Exception e) { Error(child,e); }
+            }
+        } catch (Exception e) { Error(path,e); }
+        Folders.Add(new CDriveFolderStat { Path=path, Bytes=total, DirectBytes=direct });
+        return total;
     }
 }
-
-Write-Host ""
-# --- 2. Top-level Consumers in User Profile and AppData ---
-Write-Host "[2] Top 15 Space Consumers in User Profile (>300 MB):" -ForegroundColor White
-
-$results = @()
-$dirsToScan = @("$app", "$local", $user)
-
-foreach ($root in $dirsToScan) {
-    if (Test-Path $root) {
-        Get-ChildItem -LiteralPath $root -Force -ErrorAction SilentlyContinue | Where-Object { $_.PSIsContainer } | ForEach-Object {
-            if ($root -eq $user -and $_.Name -eq "AppData") { return }
-            $sz = (Get-ChildItem -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue |
-                   Measure-Object Length -Sum -ErrorAction SilentlyContinue).Sum
-            if ($sz) { $results += [PSCustomObject]@{ Source = $root; Name = $_.Name; Size = $sz } }
-        }
-    }
+'@
 }
 
-$results | Sort-Object Size -Descending | Select-Object -First 15 | ForEach-Object {
-    $mb = $_.Size / 1MB
-    if ($mb -gt 300) {
-        $color = if ($mb -gt 1024) { "Red" } else { "Yellow" }
-        Write-Host ("  [{0,-40}] {1,8:N1} MB" -f ($_.Source + "\" + $_.Name), $mb) -ForegroundColor $color
-    }
-}
+$scanVolume = $null
+$scanVolumeError = $null
+try {
+    $scanDrive = New-Object IO.DriveInfo([IO.Path]::GetPathRoot($scanResolved))
+    if (-not $scanDrive.IsReady) { throw 'Volume is not ready.' }
+    $scanVolume = [pscustomobject]@{Path=$scanDrive.Name;CapacityBytes=$scanDrive.TotalSize;FreeBytes=$scanDrive.TotalFreeSpace;UsedBytes=($scanDrive.TotalSize-$scanDrive.TotalFreeSpace)}
+} catch { $scanVolumeError = $_.Exception.Message }
 
-$cDrive = Get-PSDrive C
-$freeGB = [math]::Round($cDrive.Free / 1GB, 2)
-Write-Host ""
-Write-Host ("C: Current Free Space: {0} GB" -f $freeGB) -ForegroundColor Cyan
-Write-Host "Scan complete. Use simple_clean.ps1 or specialized scripts to clean." -ForegroundColor Cyan
+$scanStarted = Get-Date -Format o
+$scanInventory = New-Object CDriveMetadataInventory
+$scanInventory.LargeFileThreshold = [long]($LargeFileMB * 1MB)
+$scanTotal = $scanInventory.Scan($scanResolved)
+$scanRows = @($scanInventory.Folders | Sort-Object Bytes -Descending)
+$scanImmediateRows = @($scanRows | Where-Object {[string]::Equals([IO.Path]::GetDirectoryName($_.Path),$scanResolved.TrimEnd('\'),[StringComparison]::OrdinalIgnoreCase) -or [string]::Equals([IO.Path]::GetDirectoryName($_.Path),$scanResolved,[StringComparison]::OrdinalIgnoreCase)})
+$scanReport = [pscustomobject]@{
+    Started=$scanStarted
+    Completed=(Get-Date -Format o)
+    ScanRoot=$scanResolved
+    VolumeAtStart=$scanVolume
+    VolumeReadError=$scanVolumeError
+    LogicalBytes=$scanTotal
+    RootFolders=$scanImmediateRows
+    Folders=@($scanRows | Where-Object {$_.Bytes -ge $MinFolderMB * 1MB})
+    LargeFiles=@($scanInventory.LargeFiles | Sort-Object Bytes -Descending)
+    FilesScanned=$scanInventory.FilesScanned
+    LinksSkipped=$scanInventory.LinksSkipped
+    ReadErrors=$scanInventory.Errors
+    ErrorExamples=@($scanInventory.ErrorExamples)
+    Note='Read-only metadata scan. Logical lengths may double-count hard links and differ from allocated or reclaimable space. Reparse points skipped. Inaccessible paths are incomplete, not empty.'
+}
+$scanReport | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $scanReportPath -Encoding UTF8
+$scanImmediateRows | Select-Object Path,@{Name='LogicalGiB';Expression={[math]::Round($_.Bytes/1GB,2)}} | Format-Table -AutoSize
+[pscustomobject]@{Report=$scanReportPath;FilesScanned=$scanInventory.FilesScanned;ReadErrors=$scanInventory.Errors;LinksSkipped=$scanInventory.LinksSkipped;FreeGiB=if($null -ne $scanVolume){[math]::Round($scanVolume.FreeBytes/1GB,2)}else{$null};VolumeReadError=$scanVolumeError} | Format-List
